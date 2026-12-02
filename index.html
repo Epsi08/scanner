@@ -45,6 +45,14 @@
   }
   .primary-btn svg { width: 22px; height: 22px; }
   .cta { flex-shrink: 0; padding: 6px 16px calc(var(--safe-bottom) + 10px); }
+  .cta.row { display: flex; gap: 10px; }
+  .cta.row .primary-btn { flex: 1; width: auto; }
+  .secondary-btn {
+    display: flex; align-items: center; justify-content: center; gap: 6px;
+    flex: 1; height: 50px; border-radius: 14px;
+    background: rgba(255,255,255,.14); color: #fff; font-size: 16px; font-weight: 600;
+  }
+  .secondary-btn svg { width: 20px; height: 20px; }
   .hidden { display: none !important; }
 
   /* ---------- Écran générique ---------- */
@@ -65,7 +73,7 @@
     background: var(--bg);
   }
   .topbar.dark { background: var(--editor-bg); border-bottom: none; color: #fff; }
-  .topbar .title { font-size: 17px; font-weight: 600; }
+  .topbar .title { font-size: 17px; font-weight: 600; text-align: center; }
   .topbar .left, .topbar .right {
     position: absolute; top: calc(var(--safe-top) + 8px); height: 44px;
     display: flex; align-items: center; gap: 14px;
@@ -124,23 +132,12 @@
     background: var(--bg);
   }
   .bottombar { gap: 12px; }
-  .bottombar #addPagesBtn {
+  .bottombar .small-btn {
     display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
-    font-size: 11px; color: var(--text-2); min-width: 64px; height: 50px;
+    font-size: 11px; color: var(--accent); min-width: 64px; height: 50px; flex-shrink: 0;
   }
-  .bottombar #addPagesBtn svg { width: 26px; height: 26px; }
+  .bottombar .small-btn svg { width: 26px; height: 26px; }
   .bottombar .primary-btn { flex: 1; width: auto; }
-
-  /* FAB scanner (état vide) */
-  .fab {
-    position: fixed; bottom: calc(var(--safe-bottom) + 24px); left: 50%; transform: translateX(-50%);
-    width: 60px; height: 60px; border-radius: 50%;
-    background: var(--accent); color: #fff;
-    display: flex; align-items: center; justify-content: center;
-    box-shadow: 0 4px 14px rgba(247,130,27,.45);
-  }
-  .fab:active { transform: translateX(-50%) scale(.94); }
-  .fab svg { width: 32px; height: 32px; }
 
   /* ---------- ÉDITEUR ---------- */
   #editor { background: var(--editor-bg); }
@@ -227,7 +224,14 @@
   #viewerPrev { left: 8px; } #viewerNext { right: 8px; }
   .viewer-nav.hidden { display: none; }
   .viewer-nav:active { transform: translateY(-50%) scale(.92); }
-  #viewerBody { touch-action: pan-y; }
+  #viewerBody { touch-action: pan-y; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  /* l'image ne capte pas le toucher : pas de menu « Enregistrer l'image » au maintien */
+  #viewerImg { pointer-events: none; -webkit-user-select: none; user-select: none; }
+  .orig-badge {
+    position: absolute; top: 14px; left: 50%; transform: translateX(-50%); z-index: 3;
+    background: rgba(0,0,0,.75); color: #fff; font-size: 13px; font-weight: 600;
+    padding: 6px 12px; border-radius: 16px; pointer-events: none;
+  }
 
   /* source et résolution de la photo, sous le titre de l'éditeur */
   .cap-info { display: block; font-size: 11px; font-weight: 400; color: #9a9a9a; text-align: center; }
@@ -251,13 +255,24 @@
   @media (prefers-reduced-motion: reduce) {
     .sheet { animation: fade .2s ease; }
     button, button:active { transition: none; transform: none; }
-    .fab, .fab:active { transform: translateX(-50%); }
     .viewer-nav, .viewer-nav:active { transform: translateY(-50%); }
   }
   .sheet .grabber { width: 38px; height: 5px; border-radius: 3px; background: #C7C7CC; margin: 6px auto 14px; }
   .sheet h3 { text-align: center; margin: 0 0 4px; font-size: 17px; }
   .sheet .sub { text-align: center; color: var(--text-2); font-size: 13px; margin-bottom: 18px; }
   .sheet .sub b { color: var(--accent); }
+  .sheet .label { font-size: 13px; color: var(--text-2); margin: 0 4px 8px; }
+  .doc-types { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 8px; }
+  .doc-types button {
+    min-width: 0; min-height: 44px; padding: 0 2px; border-radius: 12px;
+    background: var(--card); font-size: 13px; font-weight: 500;
+    box-shadow: 0 1px 3px rgba(0,0,0,.06);
+  }
+  .doc-types button[aria-checked="true"] { background: var(--accent); color: #fff; font-weight: 600; }
+  .sheet .fname {
+    font-size: 12px; color: var(--text-2); margin: 0 4px 16px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
   .format-row { display: flex; gap: 12px; margin-bottom: 12px; }
   .format-row button {
     flex: 1; min-width: 0; background: var(--card); border-radius: var(--radius);
@@ -315,25 +330,28 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>
       </div>
       <h2>Aucune page</h2>
-      <p>Appuie sur le bouton pour scanner ton premier document.</p>
+      <p>Appuie sur « Scanner » pour photographier ton document.</p>
     </div>
 
     <!-- galerie (cachée tant que vide) -->
     <div class="gallery hidden" id="gallery"></div>
   </div>
 
-  <!-- FAB visible en état vide -->
-  <button class="fab" id="fabScan" aria-label="Scanner">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3.5"/></svg>
-  </button>
-
-  <!-- barre du bas visible dès qu'il y a des pages -->
-  <div class="bottombar hidden" id="homeBar">
-    <button id="addPagesBtn">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
-      Ajouter
+  <!-- barre du bas : vide -> Importer + Scanner ; avec pages -> Scanner + Importer + Exporter -->
+  <div class="bottombar" id="homeBar">
+    <button class="small-btn hidden" id="scanSmallBtn">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3.5"/></svg>
+      Scanner
     </button>
-    <button class="primary-btn" id="exportBtn">
+    <button class="small-btn" id="importBtn">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg>
+      Importer
+    </button>
+    <button class="primary-btn" id="scanBtn">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3.5"/></svg>
+      Scanner
+    </button>
+    <button class="primary-btn hidden" id="exportBtn">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><path d="M12 2v14"/><path d="m7 7 5-5 5 5"/></svg>
       Exporter
     </button>
@@ -383,7 +401,11 @@
       Image entière
     </button>
   </div>
-  <div class="cta">
+  <div class="cta row">
+    <button class="secondary-btn hidden" id="editNext">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+      Page suivante
+    </button>
     <button class="primary-btn" id="editDone">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
       Valider
@@ -397,9 +419,10 @@
     <button class="iconbtn" id="viewerBack" style="position:absolute;left:12px;top:calc(var(--safe-top) + 8px);">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
     </button>
-    <div class="title" id="viewerTitle">Page</div>
+    <div class="title"><span id="viewerTitle">Page</span><span class="cap-info">Maintiens appuyé pour voir la photo</span></div>
   </div>
   <div class="viewer-body" id="viewerBody">
+    <div class="orig-badge hidden" id="origBadge">Photo d'origine</div>
     <button class="viewer-nav" id="viewerPrev" aria-label="Précédente">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
     </button>
@@ -445,7 +468,7 @@
    ============================================================ */
 let cvReady = false;
 let cvFailed = false;      // OpenCV introuvable (local + CDN) : mode dégradé
-const pages = [];          // { baseBlob, blob (JPEG final), url, thumb, w, h, corners, rotation, darkness }
+const pages = [];          // { baseBlob, blob (JPEG final), url, origUrl, thumb, w, h, corners, rotation, darkness }
 let editState = null;      // état de l'éditeur en cours
 const MAX_SIDE = 3200;     // résolution max conservée (≈ 230 dpi sur un A4 plein cadre)
 const DETECT_SIDE = 800;   // la détection des coins tourne sur une copie réduite
@@ -513,7 +536,10 @@ function makeThumb(c) {
   releaseCanvas(t);
   return url;
 }
-function freePage(p) { if (p && p.url) URL.revokeObjectURL(p.url); }
+function freePage(p) {
+  if (p && p.url) URL.revokeObjectURL(p.url);
+  if (p && p.origUrl) URL.revokeObjectURL(p.origUrl);
+}
 
 /* ============================================================
    Helpers UI
@@ -540,6 +566,7 @@ function openPageViewer(i) {
   show('viewer');
   $('viewerTitle').textContent = `Page ${i + 1} sur ${pages.length}`;
   $('viewerImg').src = pages[i].url;   // JPEG déjà encodé : pas de recompression
+  $('origBadge').classList.add('hidden');
   $('viewerPrev').classList.toggle('hidden', i === 0);
   $('viewerNext').classList.toggle('hidden', i === pages.length - 1);
 }
@@ -549,18 +576,45 @@ $('viewerNext').addEventListener('click', () => openPageViewer(viewerIndex + 1))
 $('viewerEdit').addEventListener('click', () => openEditorForPage(viewerIndex));
 $('viewerExport').addEventListener('click', () => openExportSheet());
 $('viewerAdd').addEventListener('click', () => openSourceSheet());
-/* glisser à gauche / à droite pour changer de page */
+/* maintenir appuyé = photo d'origine (même cadrage, sans noir et blanc) ;
+   glisser à gauche / à droite = changer de page */
+function showViewerOriginal(on) {
+  const p = pages[viewerIndex];
+  if (!p || !p.origUrl) return;
+  $('viewerImg').src = on ? p.origUrl : p.url;
+  $('origBadge').classList.toggle('hidden', !on);
+}
 (() => {
-  let x0 = null, y0 = 0;
-  $('viewerBody').addEventListener('pointerdown', (e) => { x0 = e.clientX; y0 = e.clientY; });
-  $('viewerBody').addEventListener('pointerup', (e) => {
+  const body = $('viewerBody');
+  let x0 = null, y0 = 0, holdTimer = null, holding = false;
+  const endHold = () => {
+    clearTimeout(holdTimer); holdTimer = null;
+    if (holding) { holding = false; showViewerOriginal(false); }
+  };
+  body.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('.viewer-nav')) return;
+    x0 = e.clientX; y0 = e.clientY;
+    clearTimeout(holdTimer);
+    holdTimer = setTimeout(() => { holding = true; showViewerOriginal(true); }, 250);
+  });
+  body.addEventListener('pointermove', (e) => {
+    // le doigt bouge : c'est un glissement, pas un maintien
+    if (x0 !== null && !holding && Math.hypot(e.clientX - x0, e.clientY - y0) > 10) {
+      clearTimeout(holdTimer); holdTimer = null;
+    }
+  });
+  body.addEventListener('pointerup', (e) => {
+    const wasHolding = holding;
+    endHold();
     if (x0 === null) return;
     const dx = e.clientX - x0, dy = e.clientY - y0;
     x0 = null;
+    if (wasHolding) return;
     if (Math.abs(dx) < 50 || Math.abs(dx) < 1.5 * Math.abs(dy)) return;
     openPageViewer(viewerIndex + (dx < 0 ? 1 : -1));
   });
-  $('viewerBody').addEventListener('pointercancel', () => { x0 = null; });
+  body.addEventListener('pointercancel', () => { x0 = null; endHold(); });
+  body.addEventListener('contextmenu', (e) => e.preventDefault());
 })();
 $('viewerDelete').addEventListener('click', () => {
   if (!confirm('Supprimer cette page ?')) return;
@@ -577,8 +631,11 @@ function refreshHome() {
   const has = pages.length > 0;
   $('emptyState').classList.toggle('hidden', has);
   $('gallery').classList.toggle('hidden', !has);
-  $('homeBar').classList.toggle('hidden', !has);
-  $('fabScan').classList.toggle('hidden', has);   // FAB seulement en état vide
+  // vide : Importer + gros Scanner ; avec pages : petits Scanner/Importer + gros Exporter
+  $('scanBtn').classList.toggle('hidden', has);
+  $('scanSmallBtn').classList.toggle('hidden', !has);
+  $('exportBtn').classList.toggle('hidden', !has);
+  $('newDocBtn').classList.toggle('hidden', !has);
 
   const g = $('gallery');
   g.innerHTML = '';
@@ -594,8 +651,10 @@ function refreshHome() {
 /* ============================================================
    Capture caméra
    ============================================================ */
-$('fabScan').addEventListener('click', () => openSourceSheet());
-$('addPagesBtn').addEventListener('click', () => openSourceSheet());
+// directement l'appareil photo / la photothèque : plus de feuille de choix intermédiaire
+$('scanBtn').addEventListener('click', () => triggerInput('cameraInput'));
+$('scanSmallBtn').addEventListener('click', () => triggerInput('cameraInput'));
+$('importBtn').addEventListener('click', () => triggerInput('libraryInput'));
 $('newDocBtn').addEventListener('click', () => {
   if (pages.length && !confirm('Démarrer un nouveau document ? Les pages actuelles seront supprimées (pense à exporter avant).')) return;
   pages.forEach(freePage); pages.length = 0; refreshHome();
@@ -644,6 +703,8 @@ async function processImageFile(file, source) {
   if (!file) return;
   showLoader('Lecture de la photo…');
   try {
+    // « Page suivante » : la page précédente s'enregistre peut-être encore
+    if (pendingSave) await pendingSave;
     const bmp = await loadBitmap(file);
     const info = source + ' ' + mpText(bmp.width * bmp.height / 1e6);
     const baseCanvas = bitmapToCanvas(bmp, MAX_SIDE);
@@ -651,7 +712,8 @@ async function processImageFile(file, source) {
     await ensureCv();
     showLoader('Détection des bords…');
     const corners = detectCorners(baseCanvas);
-    openEditor({ base: baseCanvas, corners, rotation: 0, darkness: 50, pageIndex: null, info });
+    const inputId = source === 'photo' ? 'cameraInput' : 'libraryInput';
+    openEditor({ base: baseCanvas, corners, rotation: 0, darkness: 50, pageIndex: null, info, inputId });
   } catch (err) {
     console.error(err);
     toast('Impossible de lire cette image.');
@@ -1259,6 +1321,7 @@ function openEditor(state) {
   editState = state;
   if (typeof editState.darkness !== 'number') editState.darkness = 50;
   $('capInfo').textContent = editState.info || '';
+  $('editNext').classList.toggle('hidden', editState.pageIndex !== null);
   show('editor');
   $('livePreviewToggle').checked = livePreview;
   updateDarknessUI();
@@ -1552,20 +1615,29 @@ $('editCancel').addEventListener('click', () => {
   else { show('home'); refreshHome(); }
 });
 
-/* valider */
-$('editDone').addEventListener('click', async () => {
-  if (!editState) return;
-  const st = editState;
+/* enregistre la page de l'éditeur ; renvoie son index (-1 si erreur) */
+let pendingSave = null;   // enregistrement en cours pendant « Page suivante »
+async function savePage(st) {
   showLoader('Application…');
   try {
     await ensureCv('Application…');
     await new Promise(r => setTimeout(r, 30));
-    const result = renderPage(st);
+    let orig = null;
+    const result = renderPage(st, (warped) => {
+      // copie réduite en couleur, avant le noir et blanc : « photo d'origine » de l'aperçu
+      const s = Math.min(1, 1600 / Math.max(warped.width, warped.height));
+      orig = document.createElement('canvas');
+      orig.width = Math.round(warped.width * s); orig.height = Math.round(warped.height * s);
+      orig.getContext('2d').drawImage(warped, 0, 0, orig.width, orig.height);
+    });
     // stockage compact : JPEG (≈ 1-2 Mo) au lieu de canvas (≈ 30 Mo) par page
     const blob = await canvasToBlob(result, 0.92);
+    const origBlob = orig ? await canvasToBlob(orig, 0.8) : null;
+    releaseCanvas(orig);
     const baseBlob = st.baseBlob || await canvasToBlob(st.base, 0.92);
     const pageData = {
       baseBlob, blob, url: URL.createObjectURL(blob),
+      origUrl: origBlob ? URL.createObjectURL(origBlob) : null,
       thumb: makeThumb(result),
       w: result.width, h: result.height,
       corners: st.corners.map(p => ({ ...p })),
@@ -1575,13 +1647,33 @@ $('editDone').addEventListener('click', async () => {
     let idx;
     if (st.pageIndex !== null) { idx = st.pageIndex; freePage(pages[idx]); pages[idx] = pageData; }
     else { pages.push(pageData); idx = pages.length - 1; }
-    closeEditor();
+    if (editState === st) closeEditor();
     hideLoader();
     refreshHome();
-    openPageViewer(idx);   // après validation -> aperçu en grand
+    return idx;
   } catch (err) {
     console.error(err); hideLoader(); toast('Erreur de traitement.');
+    return -1;
   }
+}
+
+/* valider */
+$('editDone').addEventListener('click', async () => {
+  if (!editState) return;
+  const idx = await savePage(editState);
+  if (idx >= 0) openPageViewer(idx);   // après validation -> aperçu en grand
+});
+
+/* valider + page suivante : l'appareil photo s'ouvre TOUT DE SUITE (Safari
+   n'ouvre l'appareil qu'en réponse directe au toucher) et la page
+   s'enregistre pendant ce temps ; si on annule la photo, on tombe sur l'aperçu */
+$('editNext').addEventListener('click', () => {
+  if (!editState || pendingSave) return;
+  const st = editState;
+  triggerInput(st.inputId || 'cameraInput');
+  const p = savePage(st).then((idx) => { if (idx >= 0) openPageViewer(idx); return idx; });
+  pendingSave = p;
+  p.finally(() => { if (pendingSave === p) pendingSave = null; });
 });
 
 /* convertit les coins affichés -> coords source d'origine (avant rotation) */
@@ -1602,7 +1694,7 @@ function dispToSource(st) {
 /* ============================================================
    Rendu final d'une page : warp + filtre
    ============================================================ */
-function renderPage(st) {
+function renderPage(st, onWarped) {
   // part des coins figés en coordonnées source : ne dépend pas de l'affichage
   // (plus de plantage si on valide avant que l'image soit à l'écran)
   const rc = editRotated(st);
@@ -1621,6 +1713,7 @@ function renderPage(st) {
   let warped;
   if (cvReady) warped = warpCv(rc, corners, outW, outH);
   else warped = warpFallback(rc, corners, outW, outH);
+  if (onWarped) onWarped(warped);   // avant le filtre (le repli JS filtre sur place)
 
   const out = applyFilter(warped, st.darkness);
   if (out !== warped) releaseCanvas(warped);
@@ -1821,15 +1914,26 @@ function grayJs(canvas, threshold) {
    ============================================================ */
 $('exportBtn').addEventListener('click', openExportSheet);
 
+/* type de document = début du nom de fichier (mémorisé : on scanne souvent la même chose) */
+const DOC_TYPES = ['Scan', 'Ordonnance', 'Ticket', 'Facture'];
+let docType = 'Scan';
+try { const t = localStorage.getItem('scanDocType'); if (DOC_TYPES.includes(t)) docType = t; } catch (_) { /* cookies bloqués */ }
+
 function openExportSheet() {
   if (!pages.length) return;
+  const stamp = dateStamp();
   const bd = document.createElement('div');
   bd.className = 'sheet-backdrop';
   bd.innerHTML = `
     <div class="sheet" onclick="event.stopPropagation()">
       <div class="grabber"></div>
       <h3>Exporter</h3>
-      <div class="sub"><b>${pages.length}</b> page${pages.length > 1 ? 's' : ''} · choisis le format</div>
+      <div class="sub"><b>${pages.length}</b> page${pages.length > 1 ? 's' : ''}</div>
+      <div class="label">Type de document</div>
+      <div class="doc-types" role="radiogroup" aria-label="Type de document">
+        ${DOC_TYPES.map(t => `<button role="radio" data-type="${t}" aria-checked="${t === docType}">${t}</button>`).join('')}
+      </div>
+      <div class="fname" id="expName"></div>
       <div class="format-row">
         <button id="expPdf">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>
@@ -1847,8 +1951,16 @@ function openExportSheet() {
   bd.addEventListener('click', () => bd.remove());
   document.body.appendChild(bd);
   $('expCancel').addEventListener('click', () => bd.remove());
-  $('expPdf').addEventListener('click', () => { bd.remove(); exportPDF(); });
-  $('expJpg').addEventListener('click', () => { bd.remove(); exportJPG(); });
+  const showName = () => { $('expName').textContent = `Nom : ${docType}_${stamp}.pdf`; };
+  showName();
+  bd.querySelectorAll('.doc-types button').forEach(b => b.addEventListener('click', () => {
+    docType = b.dataset.type;
+    try { localStorage.setItem('scanDocType', docType); } catch (_) { /* cookies bloqués */ }
+    bd.querySelectorAll('.doc-types button').forEach(x => x.setAttribute('aria-checked', String(x === b)));
+    showName();
+  }));
+  $('expPdf').addEventListener('click', () => { bd.remove(); exportPDF(`${docType}_${stamp}`); });
+  $('expJpg').addEventListener('click', () => { bd.remove(); exportJPG(`${docType}_${stamp}`); });
 }
 
 function dateStamp() {
@@ -1857,7 +1969,7 @@ function dateStamp() {
   return `${p(d.getDate())}-${p(d.getMonth() + 1)}-${d.getFullYear()}_${p(d.getHours())}h${p(d.getMinutes())}`;
 }
 
-async function exportPDF() {
+async function exportPDF(base) {
   showLoader('Création du PDF…');
   try {
     const { jsPDF } = window.jspdf;
@@ -1874,7 +1986,7 @@ async function exportPDF() {
       const bytes = new Uint8Array(await p.blob.arrayBuffer());
       pdf.addImage(bytes, 'JPEG', x, y, w, h);
     }
-    const name = `Scan_${dateStamp()}.pdf`;
+    const name = `${base || 'Scan_' + dateStamp()}.pdf`;
     const blob = pdf.output('blob');
     hideLoader();   // sinon il reste derrière le partage et bloque tout s'il ne revient pas
     const shared = await shareOrDownload(blob, name, 'application/pdf');
@@ -1884,13 +1996,13 @@ async function exportPDF() {
   } finally { hideLoader(); }
 }
 
-async function exportJPG() {
+async function exportJPG(base) {
   showLoader('Préparation…');
   try {
-    const stamp = dateStamp();
+    base = base || 'Scan_' + dateStamp();
     const files = pages.map((p, i) => {
       const suffix = pages.length > 1 ? `_${i + 1}` : '';
-      return new File([p.blob], `Scan_${stamp}${suffix}.jpg`, { type: 'image/jpeg' });
+      return new File([p.blob], `${base}${suffix}.jpg`, { type: 'image/jpeg' });
     });
     if (navigator.canShare && navigator.canShare({ files })) {
       hideLoader();
