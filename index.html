@@ -287,6 +287,27 @@
     margin-top: 6px; box-shadow: 0 1px 3px rgba(0,0,0,.06);
   }
 
+  /* ---------- Écran du code d'accès ---------- */
+  #lock { z-index: 120; background: var(--bg); }
+  .lock-body {
+    flex: 1; overflow-y: auto; display: flex; flex-direction: column; justify-content: center;
+    padding: calc(var(--safe-top) + 24px) 24px calc(var(--safe-bottom) + 24px); gap: 14px;
+  }
+  .lock-icon { width: 64px; height: 64px; border-radius: 16px; background: var(--accent); color: #fff;
+    display: flex; align-items: center; justify-content: center; margin: 0 auto 4px; }
+  .lock-icon svg { width: 34px; height: 34px; }
+  .lock-body h2 { margin: 0; text-align: center; font-size: 22px; }
+  .lock-body p { margin: 0; text-align: center; color: var(--text-2); font-size: 15px; line-height: 1.4; }
+  .lock-body input {
+    width: 100%; height: 50px; border-radius: 14px; border: 1px solid var(--sep);
+    background: var(--bg-grouped); padding: 0 14px; font-size: 17px; font-family: inherit; color: var(--text);
+  }
+  .lock-body input:focus { outline: 2px solid var(--accent); border-color: transparent; }
+  .lock-msg { min-height: 20px; text-align: center; font-size: 14px; color: #D70015; }
+  .lock-msg.info { color: var(--text-2); }
+  .link-btn { color: var(--accent); font-size: 15px; padding: 10px; min-height: 44px; }
+  .primary-btn:disabled { opacity: .5; }
+
   /* ---------- Overlay chargement ---------- */
   .loader {
     position: fixed; inset: 0; z-index: 100;
@@ -450,6 +471,28 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><path d="M12 2v14"/><path d="m7 7 5-5 5 5"/></svg>
       Exporter
     </button>
+  </div>
+</section>
+
+<!-- =================== CODE D'ACCÈS =================== -->
+<!-- mêmes codes et même page /admin que l'Ordonnancier -->
+<section id="lock" class="screen hidden">
+  <div class="lock-body">
+    <div class="lock-icon">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+    </div>
+    <h2 id="lockTitle">Code d'accès</h2>
+    <p id="lockText">Entre ton code d'accès. C'est le même que pour l'Ordonnancier.</p>
+    <form id="codeForm" autocomplete="off">
+      <input id="codeInput" type="text" placeholder="RMP-…" autocapitalize="characters" autocorrect="off" spellcheck="false" aria-label="Code d'accès">
+    </form>
+    <button class="primary-btn" id="codeBtn">Valider</button>
+    <div class="lock-msg" id="lockMsg" role="status"></div>
+    <form id="ownerForm" class="hidden" autocomplete="off">
+      <input id="ownerInput" type="password" placeholder="Mot de passe maître" aria-label="Mot de passe maître">
+    </form>
+    <button class="primary-btn hidden" id="ownerBtn">Déverrouiller</button>
+    <button class="link-btn" id="ownerToggle">Je suis le titulaire</button>
   </div>
 </section>
 
@@ -2083,8 +2126,169 @@ function downloadFile(blob, name) {
   document.head.appendChild(apple);
 })();
 
+/* ============================================================
+   CODE D'ACCÈS — mêmes codes et même page /admin que l'Ordonnancier.
+   Le serveur de l'Ordonnancier dit si un code est actif ; le titulaire
+   entre son mot de passe maître une fois (accès illimité sur l'appareil).
+   Un code retiré dans /admin coupe le scanner à la vérification suivante
+   (ouverture, retour dans l'app, ou toutes les 5 min).
+   ============================================================ */
+const ACCESS_API = 'https://ordonnancier-ide.vercel.app';
+const ACCESS_KEY = 'scanner.access.v1';
+const ACCESS_GRACE_MS = 24 * 60 * 60 * 1000;   // sans Internet : 24 h, comme l'Ordonnancier
+const ACCESS_CHECK_MS = 5 * 60 * 1000;
+const ACCESS_DEFAULT = { mode: 'none', code: '', lastVerifiedAt: 0, lastVerifiedValid: false };
+
+function loadAccess() {
+  try { return { ...ACCESS_DEFAULT, ...JSON.parse(localStorage.getItem(ACCESS_KEY) || '{}') }; }
+  catch (_) { return { ...ACCESS_DEFAULT }; }
+}
+let access = loadAccess();
+function saveAccess() {
+  try { localStorage.setItem(ACCESS_KEY, JSON.stringify(access)); } catch (_) { /* cookies bloqués */ }
+}
+
+/* 'owner' | 'ok' | 'none' | 'revoked' | 'offline_expired' */
+function accessStatus() {
+  if (access.mode === 'owner') return 'owner';
+  if (access.mode !== 'code' || !access.code) return 'none';
+  if (!access.lastVerifiedValid) return 'revoked';
+  if (Date.now() - access.lastVerifiedAt > ACCESS_GRACE_MS) return 'offline_expired';
+  return 'ok';
+}
+
+async function postAccess(path, body) {
+  const res = await fetch(ACCESS_API + path, {
+    method: 'POST', cache: 'no-store',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  return res;
+}
+
+/* true / false, ou null si on ne peut pas savoir (réseau, serveur, trop d'essais) */
+async function checkCode(code) {
+  try {
+    const res = await postAccess('/api/codes/verify', { code });
+    if (!res.ok) return null;
+    const data = await res.json();
+    return Boolean(data && data.valid);
+  } catch (_) { return null; }
+}
+
+/* revérifie le code de l'appareil ; une révocation confirmée verrouille */
+let _checking = false;
+async function recheckAccess() {
+  if (access.mode !== 'code' || !access.code || _checking) return;
+  _checking = true;
+  try {
+    const valid = await checkCode(access.code);
+    if (valid === null) return;              // pas de réponse fiable : on garde l'état
+    access.lastVerifiedAt = Date.now();
+    access.lastVerifiedValid = valid;
+    saveAccess();
+  } finally {
+    _checking = false;
+    applyAccess();
+  }
+}
+
+function lockMsg(text, info) {
+  $('lockMsg').textContent = text || '';
+  $('lockMsg').classList.toggle('info', !!info);
+}
+
+/* affiche l'app ou l'écran de code selon l'état */
+function applyAccess() {
+  const st = accessStatus();
+  const open = st === 'owner' || st === 'ok';
+  if (open) { $('lock').classList.add('hidden'); return; }
+  // accès coupé : on ferme ce qui est ouvert et on vide les pages en mémoire
+  if (!$('lock').classList.contains('hidden')) return;   // déjà verrouillé
+  document.querySelectorAll('.sheet-backdrop').forEach(b => b.remove());
+  closeEditor();
+  pages.forEach(freePage); pages.length = 0;
+  show('home'); refreshHome(); hideLoader();
+  if (st === 'revoked') {
+    $('lockTitle').textContent = 'Accès retiré';
+    $('lockText').textContent = "Ton code n'est plus actif. Si c'est une erreur, demande un nouveau code.";
+  } else if (st === 'offline_expired') {
+    $('lockTitle').textContent = 'Vérification nécessaire';
+    $('lockText').textContent = "Connecte-toi à Internet : ton code n'a pas pu être vérifié depuis plus de 24 h.";
+  } else {
+    $('lockTitle').textContent = "Code d'accès";
+    $('lockText').textContent = "Entre ton code d'accès. C'est le même que pour l'Ordonnancier.";
+  }
+  $('codeInput').value = st === 'none' ? '' : access.code;
+  lockMsg('');
+  $('lock').classList.remove('hidden');
+}
+
+async function submitCode() {
+  const typed = $('codeInput').value.trim();
+  if (!typed) { lockMsg('Entre ton code.'); return; }
+  $('codeBtn').disabled = true;
+  lockMsg('Vérification…', true);
+  try {
+    // le clavier de l'iPhone peut changer la casse : on essaie tel quel puis en majuscules
+    let code = typed;
+    let valid = await checkCode(code);
+    if (valid === false && typed.toUpperCase() !== typed) {
+      code = typed.toUpperCase();
+      valid = await checkCode(code);
+    }
+    if (valid === null) { lockMsg("Pas de réponse du serveur. Vérifie ta connexion et réessaie."); return; }
+    if (!valid) { lockMsg("Code inconnu ou retiré."); return; }
+    access = { mode: 'code', code, lastVerifiedAt: Date.now(), lastVerifiedValid: true };
+    saveAccess();
+    lockMsg('');
+    applyAccess();
+  } finally { $('codeBtn').disabled = false; }
+}
+
+async function submitOwner() {
+  const password = $('ownerInput').value;
+  if (!password) { lockMsg('Entre le mot de passe maître.'); return; }
+  $('ownerBtn').disabled = true;
+  lockMsg('Vérification…', true);
+  try {
+    let res;
+    try { res = await postAccess('/api/admin/login', { password }); }
+    catch (_) { lockMsg("Pas de réponse du serveur. Vérifie ta connexion et réessaie."); return; }
+    if (res.status === 429) { lockMsg('Trop d\'essais. Réessaie dans 15 minutes.'); return; }
+    if (res.status === 401) { lockMsg('Mot de passe incorrect.'); return; }
+    if (!res.ok) { lockMsg("Le serveur ne répond pas correctement. Réessaie plus tard."); return; }
+    // le mot de passe n'est jamais gardé : seul le mode titulaire est mémorisé
+    $('ownerInput').value = '';
+    access = { ...ACCESS_DEFAULT, mode: 'owner' };
+    saveAccess();
+    lockMsg('');
+    applyAccess();
+  } finally { $('ownerBtn').disabled = false; }
+}
+
+$('codeBtn').addEventListener('click', submitCode);
+$('codeForm').addEventListener('submit', (e) => { e.preventDefault(); submitCode(); });
+$('ownerBtn').addEventListener('click', submitOwner);
+$('ownerForm').addEventListener('submit', (e) => { e.preventDefault(); submitOwner(); });
+$('ownerToggle').addEventListener('click', () => {
+  const showOwner = $('ownerForm').classList.contains('hidden');
+  $('ownerForm').classList.toggle('hidden', !showOwner);
+  $('ownerBtn').classList.toggle('hidden', !showOwner);
+  $('codeForm').classList.toggle('hidden', showOwner);
+  $('codeBtn').classList.toggle('hidden', showOwner);
+  $('ownerToggle').textContent = showOwner ? "J'ai un code d'accès" : 'Je suis le titulaire';
+  lockMsg('');
+});
+
 /* init */
 refreshHome();
+applyAccess();
+recheckAccess();
+setInterval(recheckAccess, ACCESS_CHECK_MS);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') { recheckAccess(); applyAccess(); }
+});
 
 /* service worker : garde le moteur (11 Mo) en cache -> lancement instantané, hors ligne */
 if ('serviceWorker' in navigator) {
