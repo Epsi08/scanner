@@ -2139,6 +2139,23 @@ const ACCESS_GRACE_MS = 24 * 60 * 60 * 1000;   // sans Internet : 24 h, comme l'
 const ACCESS_CHECK_MS = 5 * 60 * 1000;
 const ACCESS_DEFAULT = { mode: 'none', code: '', lastVerifiedAt: 0, lastVerifiedValid: false };
 
+/* Code perso du titulaire : tapé une fois dans le champ de code, il ouvre le
+   mode titulaire sans serveur. Seule une empreinte lente (PBKDF2, 200 000 tours)
+   est dans la page : le code ne s'y lit pas et ne se devine pas par essais. */
+const OWNER_SALT = 'ac4d42b91ebc9e8b4af8b61ef7d7c3ed';
+const OWNER_ITER = 200000;
+const OWNER_HASH = 'cba7b0927a5f44c512d93cdedd6d583df2935acf63c2be2353865af106bce449';
+async function isOwnerCode(code) {
+  try {
+    const hex = (h) => new Uint8Array(h.match(/../g).map(b => parseInt(b, 16)));
+    const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(code), 'PBKDF2', false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits(
+      { name: 'PBKDF2', hash: 'SHA-256', salt: hex(OWNER_SALT), iterations: OWNER_ITER }, key, 256);
+    const out = [...new Uint8Array(bits)].map(b => b.toString(16).padStart(2, '0')).join('');
+    return out === OWNER_HASH;
+  } catch (_) { return false; }
+}
+
 function loadAccess() {
   try { return { ...ACCESS_DEFAULT, ...JSON.parse(localStorage.getItem(ACCESS_KEY) || '{}') }; }
   catch (_) { return { ...ACCESS_DEFAULT }; }
@@ -2230,6 +2247,15 @@ async function submitCode() {
   $('codeBtn').disabled = true;
   lockMsg('Vérification…', true);
   try {
+    // code perso du titulaire : mode illimité, rien à vérifier en ligne
+    if (await isOwnerCode(typed.toUpperCase())) {
+      access = { ...ACCESS_DEFAULT, mode: 'owner' };
+      saveAccess();
+      $('codeInput').value = '';
+      lockMsg('');
+      applyAccess();
+      return;
+    }
     // le clavier de l'iPhone peut changer la casse : on essaie tel quel puis en majuscules
     let code = typed;
     let valid = await checkCode(code);
