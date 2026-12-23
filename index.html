@@ -2122,58 +2122,104 @@ function applyFilter(canvas, darkness) {
   return grayJs(canvas, false); // repli si OpenCV non chargé
 }
 
-/* Étape LOURDE (à ne calculer qu'une fois par image) : carte d'encre normalisée.
-   1) fond du papier par fermeture morphologique sur une copie réduite ET lissée
-      (sans le lissage, la fermeture suit les pics du bruit et le papier sort gris) ;
-   2) division -> absorbance (0 = papier, 255 = noir), ombres et éclairage effacés ;
-   3) égalisation de l'encre : chaque trait est rapporté à la crête d'encre la plus
-      proche (max local à l'échelle du trait), avec un plancher lié à l'encre du
-      voisinage et au bruit mesuré -> un ticket thermique pâle sort aussi noir
-      qu'une impression laser, sans faire monter le grain du papier.
-   Pas de médian ni de flou sur le trait lui-même : les traits fins restent entiers.
-   Renvoie un cv.Mat 8 bits (0 = papier, 255 = encre pleine) à libérer par l'appelant. */
+/* HEAVY step (computed once per image): normalized ink map.
+   1) paper background on a reduced (<= 1400 px), smoothed copy: morphological closing with a large
+      kernel ("coarse" background), exactly as before;
+   2) NEW, crease / fold suppression: a second closing with a kernel ~4x smaller ("fine" background) follows
+      the soft shadows, wrinkle shading and facet steps of folded paper, which the coarse background cannot
+      follow (they are narrower than its kernel, so they used to come out as dark streaks and blotches in
+      blank areas). The fine background is only trusted where
+        - the gap to the coarse background is clear but shallow (2..22 %): deeper = real ink, kept;
+        - no ink is nearby (sharp dark detail within one fine kernel): near text, the fine background
+          dips into the text rows and would fade pale strokes, so the old background is kept there
+          (creases next to text were already damped by the ink equalization below);
+        - the image is large enough (>= ~1700 px long side; below 1200 px the old behaviour is kept);
+   3) division -> absorbance (0 = paper, 255 = black); the noise floor is still measured against the coarse
+      background, so clean pages are processed as before;
+   4) ink equalization: each stroke is related to the nearest ink crest (local max at stroke scale), with a
+      floor tied to the neighbourhood ink and the measured noise -> pale thermal ink comes out black too.
+   No median or blur on the strokes themselves.
+   Returns an 8-bit cv.Mat (0 = paper, 255 = full ink), to be freed by the caller. */
 function bwComputeNorm(canvas) {
   return withMats((M) => {
   const odd = (k) => { k = Math.round(k); return k % 2 === 0 ? k + 1 : k; };
-  // deux moyennes glissantes = quasi-gaussien (sigma = n/2,45), 10 à 30x plus rapide ici
+  // two box blurs = near-Gaussian (sigma = n/2.45), 10 to 30x faster here
   const soften = (m, n) => { const s = new cv.Size(n, n); cv.blur(m, m, s); cv.blur(m, m, s); };
+  const sstep = (x) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
   const gray = M(new cv.Mat());
-  withMats((T) => {            // l'image RGBA (4x plus lourde) est libérée tout de suite
+  withMats((T) => {            // the RGBA image (4x heavier) is freed right away
     const src = T(cv.imread(canvas));
     cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
   });
   const w = gray.cols, h = gray.rows;
 
-  // --- fond du papier, sur une copie réduite (<= 1400 px)
+  // --- paper background, on a reduced copy (<= 1400 px)
   const scale = Math.min(1, 1400 / Math.max(w, h));
   const sw = Math.max(1, Math.round(w * scale));
   const sh = Math.max(1, Math.round(h * scale));
   const small = M(new cv.Mat());
   if (scale < 1) cv.resize(gray, small, new cv.Size(sw, sh), 0, 0, cv.INTER_AREA);
   else gray.copyTo(small);
+  // fine-background weight by resolution: 0 below 1200 px (old behaviour), 1 from 1700 px
+  const wRes = sstep((Math.max(w, h) - 1200) / 500);
+  const raw3 = M(new cv.Mat());  // reduced copy before the heavy smoothing (fine background only)
+  if (wRes > 0) cv.GaussianBlur(small, raw3, new cv.Size(3, 3), 0, 0, cv.BORDER_DEFAULT);
   const ks = Math.max(15, odd(Math.max(sw, sh) / 40));
   soften(small, 5);
-  // noyau rectangulaire : séparable, bien plus rapide que l'ellipse
+  // rectangular kernel: separable, much faster than the ellipse
   const kBg = M(cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(ks, ks)));
   cv.morphologyEx(small, small, cv.MORPH_CLOSE, kBg);
-  soften(small, odd(ks * 0.4));
-  const big = M(new cv.Mat());   // fond à pleine taille, réutilisé plus bas
+  soften(small, odd(ks * 0.4));          // small = coarse background
+  const big = M(new cv.Mat());   // full-size background, reused below
   if (scale < 1) cv.resize(small, big, new cv.Size(w, h), 0, 0, cv.INTER_LINEAR);
   else small.copyTo(big);
 
-  // --- absorbance : 0 = papier, 255 = noir (sur place dans gray)
-  cv.divide(gray, big, gray, 255);
-  cv.bitwise_not(gray, gray);
-  const ab = gray;
-  const a1 = M(new cv.Mat());    // version à peine lissée, pour les mesures seulement
+  // --- absorbance against the coarse background: 0 = paper, 255 = black
+  const ab = M(new cv.Mat());
+  cv.divide(gray, big, ab, 255);
+  cv.bitwise_not(ab, ab);
+  const a1 = M(new cv.Mat());    // barely smoothed version, for measurements only
   cv.GaussianBlur(ab, a1, new cv.Size(5, 5), 0.8, 0.8, cv.BORDER_DEFAULT);
 
-  // --- niveau de bruit (résidu haute fréquence, écrêté pour ignorer les bords de lettres)
+  // --- noise level (high-frequency residue, clipped to ignore letter edges), vs the coarse background
   cv.absdiff(ab, a1, big);
   cv.threshold(big, big, 24, 0, cv.THRESH_TRUNC);
   const floor = Math.round(Math.min(255, Math.max(44, 20 * cv.mean(big)[0])));
 
-  // --- force d'encre du voisinage (copie réduite) : max local large, adouci
+  // --- crease / fold suppression (fine background), see header
+  if (wRes > 0) {
+    const kf = Math.max(3, odd(Math.max(sw, sh) / 150));
+    const fine = M(new cv.Mat());
+    const kF = M(cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(kf, kf)));
+    cv.morphologyEx(raw3, fine, cv.MORPH_CLOSE, kF);
+    // ink detector: sharp dark detail (black top-hat > 8 % of the paper level); the fine background is
+    // never trusted within one kernel of it (around text, its dips would eat pale strokes)
+    const n = sw * sh, fd = fine.data, rd = raw3.data;
+    const prot = M(new cv.Mat(sh, sw, cv.CV_8UC1));
+    const pd = prot.data;
+    for (let i = 0; i < n; i++) pd[i] = (fd[i] - rd[i]) > 0.08 * fd[i] ? 255 : 0;
+    cv.dilate(prot, prot, kF);
+    soften(prot, odd(kf * 0.5));
+    soften(fine, odd(kf * 0.5));
+    // blend: follow the fine background where the gap to the coarse one is clear (> 2 %, below that it is
+    // noise or blurred text) but shallow (< 22 %, deeper = ink), and no ink is around
+    const cd = small.data, fsd = fine.data;
+    for (let i = 0; i < n; i++) {
+      const c = cd[i], f = fsd[i];
+      const d = 1 - f / Math.max(c, 1);
+      let g = d >= 0 ? sstep((d - 0.02) / 0.03) * sstep((0.22 - d) / 0.12) : sstep((-d - 0.02) / 0.03);
+      g *= wRes * (1 - pd[i] / 255);
+      const v = Math.round(g * f + (1 - g) * c);
+      cd[i] = v < 1 ? 1 : v > 255 ? 255 : v;               // small = blended background
+    }
+    if (scale < 1) cv.resize(small, big, new cv.Size(w, h), 0, 0, cv.INTER_LINEAR);
+    else small.copyTo(big);
+    cv.divide(gray, big, ab, 255);
+    cv.bitwise_not(ab, ab);
+    cv.GaussianBlur(ab, a1, new cv.Size(5, 5), 0.8, 0.8, cv.BORDER_DEFAULT);
+  }
+
+  // --- neighbourhood ink strength (reduced copy): wide local max, softened
   if (scale < 1) cv.resize(a1, small, new cv.Size(sw, sh), 0, 0, cv.INTER_AREA);
   else a1.copyTo(small);
   const k2 = Math.max(9, odd(Math.max(sw, sh) / 28));
@@ -2182,18 +2228,18 @@ function bwComputeNorm(canvas) {
   soften(small, odd(k2 * 0.6));
   cv.convertScaleAbs(small, small, 0.85, 0);
   const flo = M(new cv.Mat(small.rows, small.cols, cv.CV_8UC1, new cv.Scalar(floor)));
-  cv.max(small, flo, small);     // plancher : le grain d'une zone vide n'est jamais amplifié
+  cv.max(small, flo, small);     // floor: the grain of an empty area is never amplified
   if (scale < 1) cv.resize(small, big, new cv.Size(w, h), 0, 0, cv.INTER_LINEAR);
   else small.copyTo(big);
 
-  // --- crête d'encre à l'échelle du trait (pleine résolution)
+  // --- ink crest at stroke scale (full resolution)
   const k1 = Math.max(3, odd(Math.max(w, h) / 250));
   const kStroke = M(cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(k1, k1)));
   cv.dilate(a1, a1, kStroke);
   cv.blur(a1, a1, new cv.Size(k1, k1));
   cv.max(a1, big, big);
 
-  const norm = new cv.Mat();     // rendu à l'appelant : pas dans la corbeille
+  const norm = new cv.Mat();     // handed to the caller: not in the trash
   try { cv.divide(ab, big, norm, 255); } catch (err) { norm.delete(); throw err; }
   return norm;
   });
