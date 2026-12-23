@@ -816,7 +816,7 @@ function fallbackRect(W, H) {
 }
 
 /* ============================================================
-   DÉTECTION DU DOCUMENT (v2)
+   DÉTECTION DU DOCUMENT (v3, 23/12/2026 : recherche large, côtés recalés, rognage des feuilles pliées)
    Principe : on ne fait plus confiance au premier masque venu.
    1) on fabrique BEAUCOUP de quadrilatères candidats (contours de plusieurs
       masques + combinaisons de droites de Hough) ;
@@ -834,6 +834,16 @@ const DET_ANGLE_MIN = 60, DET_ANGLE_MAX = 120;   // angles intérieurs plausible
 const DET_SIDE_RATIO = 2.0;    // rapport maxi entre côtés opposés
 const DET_ACCEPT = 0.62;       // note mini pour accepter un quad
 const DET_STRICT = 0.86;       // note exigée quand un côté se prolonge au-delà d'un coin
+// --- v3 (décembre 2026) : feuilles pliées / gondolées, fonds encombrés
+const DET_WIDE_SEEDS = 12;     // quads approximatifs (même refusés) repris par la recherche large
+const DET_WIDE_R = 0.07;       // demi-largeur de la recherche large (part du petit côté de l'image)
+const DET_REFINE_N = 12;       // quads distincts recalés avant le choix final
+const DET_RANK_POW = 1;        // classement : note^POW × aire (1 = comme la v2)
+const DET_RESCUE_MIN = 0.8, DET_RESCUE_SCORE = 0.75;   // réexamen serré des prolongements (fond texturé)
+const DET_SHRINK_SCORE = 0.95, DET_SHRINK_GAIN = 0.1;  // préférence pour un quad intérieur bien plus net
+const DET_TRIM_MAX = 0.02;     // rognage maxi d'un côté vers l'intérieur (part de la feuille, ≤ 7 px de travail)
+const DET_TRIM_Q = 0.7;        // le côté rogné laisse ~70 % du bord réel dehors
+const DET_TRIM_BIAS = 0.4;     // marge systématique vers l'intérieur (px de travail ≈ 0,1 % de la feuille)
 
 /* aire signée (> 0 si sens horaire à l'écran, y vers le bas) */
 function quadSignedArea(q) {
@@ -949,7 +959,7 @@ function quadScore(q, G) {
    est une ligne intérieure (filet de tableau, jonction de deux tickets, limite d'ombre)
    ou un joint de carrelage : le quad est alors tronqué / faux.
    Renvoie { frac, crossed } */
-function quadThrough(q, G, sc) {
+function quadThrough(q, G, sc, tight) {
   const w = G.w, h = G.h, bits = G.bits;
   const cw = quadSignedArea(q) > 0 ? 1 : -1;
   const len = [0, 1, 2, 3].map(i => Math.hypot(q[(i + 1) & 3].x - q[i].x, q[(i + 1) & 3].y - q[i].y));
@@ -960,7 +970,7 @@ function quadThrough(q, G, sc) {
     const ux = (b.x - a.x) / L, uy = (b.y - a.y) / L, nx = -uy * cw, ny = ux * cw;
     for (let e = 0; e < 2; e++) {
       // tolérance latérale : deux tickets empilés n'ont pas exactement la même largeur
-      const rr = Math.min(6, Math.max(3, Math.round(0.05 * len[e ? (i + 1) & 3 : (i + 3) & 3])));
+      const rr = tight ? 1 : Math.min(6, Math.max(3, Math.round(0.05 * len[e ? (i + 1) & 3 : (i + 3) & 3])));
       // longueur utile du prolongement : jusqu'au bord de l'image au plus
       const ox = e ? b.x : a.x, oy = e ? b.y : a.y, sx = e ? ux : -ux, sy = e ? uy : -uy;
       let ext = Math.max(16, 0.2 * L);
@@ -975,10 +985,11 @@ function quadThrough(q, G, sc) {
     }
   }
   let crossed = 0;
-  for (let i = 0; i < 4; i++) if (endOK[(i + 3) & 3][1] && endOK[(i + 1) & 3][0]) crossed++;
+  const crossedSides = [false, false, false, false];
+  for (let i = 0; i < 4; i++) if (endOK[(i + 3) & 3][1] && endOK[(i + 1) & 3][0]) { crossed++; crossedSides[i] = true; }
   let ends = 0;
   for (let i = 0; i < 4; i++) ends += (endOK[i][0] ? 1 : 0) + (endOK[i][1] ? 1 : 0);
-  return { frac: n ? c / n : 0, crossed, ends };
+  return { frac: n ? c / n : 0, crossed, ends, crossedSides };
 }
 
 /* recale chaque côté sur le bord réel (maximum du gradient le long de la normale),
@@ -1041,6 +1052,238 @@ function quadRefine(q, G, sc) {
   for (let i = 0; i < 4; i++) {
     const p = lineIntersect(lines[(i + 3) & 3], lines[i]);
     if (!p) return null;
+    out.push(p);
+  }
+  return out;
+}
+
+
+/* ---------- v3 : recherche large autour d'un quad approximatif ----------
+   Pour chaque côté d'un quad « presque bon » (masque qui a bavé sur un tissu clair, côté
+   gondolé, coin soulevé…), on cherche les pics de gradient le long de la normale dans une
+   bande large (±R px), pour les deux sens de contraste et les deux canaux, puis on garde la
+   droite la mieux appuyée (RANSAC déterministe, angle limité à ±12° du côté d'origine). */
+function wideSideLine(G, a, b, cw, R, minFrac) {
+  const w = G.w, h = G.h, gx = G.gx, gy = G.gy, cx = G.cx, cy = G.cy;
+  const dx = b.x - a.x, dy = b.y - a.y, L = Math.hypot(dx, dy);
+  const ux = dx / L, uy = dy / L, nx = -uy * cw, ny = ux * cw;
+  const N = 36;
+  const P = [[], [], [], []];   // par canal : [x, y, indice d'échantillon]
+  const prof = new Float32Array(2 * R + 1), profC = new Float32Array(2 * R + 1);
+  for (let s = 0; s < N; s++) {
+    const t = (0.05 + 0.9 * s / (N - 1)) * L, px = a.x + ux * t, py = a.y + uy * t;
+    for (let k = -R; k <= R; k++) {
+      const xi = Math.round(px + k * nx), yi = Math.round(py + k * ny);
+      if (xi < 2 || yi < 2 || xi > w - 3 || yi > h - 3) { prof[k + R] = 0; profC[k + R] = 0; continue; }
+      const o = yi * w + xi;
+      prof[k + R] = gx[o] * nx + gy[o] * ny; profC[k + R] = cx[o] * nx + cy[o] * ny;
+    }
+    for (let k = 1; k < 2 * R; k++) {
+      const v = prof[k], c = profC[k];
+      if (v > G.tG && v >= prof[k - 1] && v > prof[k + 1]) P[0].push([px + (k - R) * nx, py + (k - R) * ny, s]);
+      if (v < -G.tG && v <= prof[k - 1] && v < prof[k + 1]) P[1].push([px + (k - R) * nx, py + (k - R) * ny, s]);
+      if (c > G.tC && c >= profC[k - 1] && c > profC[k + 1]) P[2].push([px + (k - R) * nx, py + (k - R) * ny, s]);
+      if (c < -G.tC && c <= profC[k - 1] && c < profC[k + 1]) P[3].push([px + (k - R) * nx, py + (k - R) * ny, s]);
+    }
+  }
+  let best = null;
+  const seen = new Uint8Array(N);
+  for (let ch = 0; ch < 4; ch++) {
+    const pts = P[ch], n = pts.length;
+    if (n < N * minFrac) continue;
+    let seed = 12345 + ch * 977;
+    const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+    for (let it = 0; it < 120; it++) {
+      const p = pts[Math.floor(rnd() * n)], q = pts[Math.floor(rnd() * n)];
+      if (Math.abs(p[2] - q[2]) < N / 5) continue;
+      let lx = q[0] - p[0], ly = q[1] - p[1]; const ll = Math.hypot(lx, ly); lx /= ll; ly /= ll;
+      if (Math.abs(lx * ux + ly * uy) < 0.978) continue;            // > 12° : pas ce côté
+      seen.fill(0); let cnt = 0;
+      for (let j = 0; j < n; j++) {
+        const e = pts[j];
+        if (!seen[e[2]] && Math.abs((e[0] - p[0]) * -ly + (e[1] - p[1]) * lx) <= 1.2) { seen[e[2]] = 1; cnt++; }
+      }
+      if (!best || cnt > best.cnt) best = { cnt, ch, px: p[0], py: p[1], lx, ly };
+    }
+  }
+  if (!best || best.cnt < N * minFrac) return null;
+  // moindres carrés sur les appuis (un point par échantillon : le plus proche de la droite)
+  const pts = P[best.ch], near = new Map();
+  for (const e of pts) {
+    const d = Math.abs((e[0] - best.px) * -best.ly + (e[1] - best.py) * best.lx);
+    if (d <= 1.5 && (!near.has(e[2]) || near.get(e[2])[3] > d)) near.set(e[2], [e[0], e[1], e[2], d]);
+  }
+  let m = 0, sx = 0, sy = 0;
+  for (const e of near.values()) { sx += e[0]; sy += e[1]; m++; }
+  sx /= m; sy /= m;
+  let sxx = 0, sxy = 0, syy = 0;
+  for (const e of near.values()) { const ex = e[0] - sx, ey = e[1] - sy; sxx += ex * ex; sxy += ex * ey; syy += ey * ey; }
+  const th = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+  let lx = Math.cos(th), ly = Math.sin(th);
+  if (lx * ux + ly * uy < 0) { lx = -lx; ly = -ly; }
+  return { px: sx, py: sy, ux: lx, uy: ly, cnt: best.cnt / N };
+}
+
+function quadWide(q, G, R) {
+  const cw = quadSignedArea(q) > 0 ? 1 : -1;
+  const lines = [];
+  for (let i = 0; i < 4; i++) {
+    const a = q[i], b = q[(i + 1) & 3];
+    let ln = wideSideLine(G, a, b, cw, R, 0.3);
+    if (!ln) { const L = Math.hypot(b.x - a.x, b.y - a.y); ln = { px: a.x, py: a.y, ux: (b.x - a.x) / L, uy: (b.y - a.y) / L }; }
+    lines.push(ln);
+  }
+  const out = [];
+  for (let i = 0; i < 4; i++) {
+    const p = lineIntersect(lines[(i + 3) & 3], lines[i]);
+    if (!p) return null;
+    out.push(p);
+  }
+  return out;
+}
+
+/* droites candidates pour REMPLACER un côté faible ou traversé : bande large surtout vers
+   l'extérieur (le masque s'est arrêté sur un filet imprimé, ou a bavé sur le fond), sens de
+   contraste du quad. Renvoie jusqu'à `maxLines` droites distinctes, les mieux appuyées. */
+function sideAlternatives(q, i, G, sc, Rout, Rin, maxLines) {
+  const w = G.w, h = G.h;
+  const cw = quadSignedArea(q) > 0 ? 1 : -1;
+  const a = q[i], b = q[(i + 1) & 3];
+  const L = Math.hypot(b.x - a.x, b.y - a.y), ux = (b.x - a.x) / L, uy = (b.y - a.y) / L, nx = -uy * cw, ny = ux * cw;
+  const N = 36, pts = [];
+  const val = (xi, yi) => {
+    const o = yi * w + xi;
+    let v = (sc.gbit === 1 ? 1 : -1) * (G.gx[o] * nx + G.gy[o] * ny) / G.tG;
+    if (sc.useC) { const c = (sc.cbit === 4 ? 1 : -1) * (G.cx[o] * nx + G.cy[o] * ny) / G.tC; if (c > v) v = c; }
+    return v;
+  };
+  const prof = new Float32Array(Rout + Rin + 1);
+  for (let s = 0; s < N; s++) {
+    const t = (0.05 + 0.9 * s / (N - 1)) * L, px = a.x + ux * t, py = a.y + uy * t;
+    for (let k = -Rout; k <= Rin; k++) {
+      const xi = Math.round(px + k * nx), yi = Math.round(py + k * ny);
+      prof[k + Rout] = (xi < 2 || yi < 2 || xi > w - 3 || yi > h - 3) ? 0 : val(xi, yi);
+    }
+    for (let k = 1; k < Rout + Rin; k++) {
+      const v = prof[k];
+      if (v > 1 && v >= prof[k - 1] && v > prof[k + 1]) pts.push([px + (k - Rout) * nx, py + (k - Rout) * ny, s]);
+    }
+  }
+  const out = [], used = new Uint8Array(pts.length), seen = new Uint8Array(N);
+  let seed = 4242 + i;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+  for (let rep = 0; rep < maxLines; rep++) {
+    let best = null;
+    const n = pts.length;
+    if (n < 2) break;
+    for (let it = 0; it < 160; it++) {
+      const p = pts[Math.floor(rnd() * n)], r = pts[Math.floor(rnd() * n)];
+      if (Math.abs(p[2] - r[2]) < N / 5) continue;
+      let lx = r[0] - p[0], ly = r[1] - p[1]; const ll = Math.hypot(lx, ly); lx /= ll; ly /= ll;
+      if (Math.abs(lx * ux + ly * uy) < 0.985) continue;            // > 10°
+      seen.fill(0); let cnt = 0;
+      for (let j = 0; j < n; j++) {
+        if (used[j]) continue;
+        const e = pts[j];
+        if (!seen[e[2]] && Math.abs((e[0] - p[0]) * -ly + (e[1] - p[1]) * lx) <= 1.2) { seen[e[2]] = 1; cnt++; }
+      }
+      if (!best || cnt > best.cnt) best = { cnt, px: p[0], py: p[1], lx, ly };
+    }
+    if (!best || best.cnt < 0.3 * N) break;
+    let m = 0, sx = 0, sy = 0, sxx = 0, sxy = 0, syy = 0;
+    const inl = [];
+    for (let j = 0; j < n; j++) {
+      const e = pts[j], d = Math.abs((e[0] - best.px) * -best.ly + (e[1] - best.py) * best.lx);
+      if (d <= 1.5 && !used[j]) inl.push(e);
+      if (d <= 3) used[j] = 1;                                       // droite suivante : ailleurs
+    }
+    for (const e of inl) { sx += e[0]; sy += e[1]; m++; }
+    sx /= m; sy /= m;
+    for (const e of inl) { const ex = e[0] - sx, ey = e[1] - sy; sxx += ex * ex; sxy += ex * ey; syy += ey * ey; }
+    const th = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+    let lx = Math.cos(th), ly = Math.sin(th);
+    if (lx * ux + ly * uy < 0) { lx = -lx; ly = -ly; }
+    out.push({ px: sx, py: sy, ux: lx, uy: ly });
+  }
+  return out;
+}
+
+/* point dans un quad convexe (tolérance tol px vers l'extérieur) */
+function pointInQuad(p, q, tol) {
+  const cw = quadSignedArea(q) > 0 ? 1 : -1;
+  for (let i = 0; i < 4; i++) {
+    const a = q[i], b = q[(i + 1) & 3], L = Math.hypot(b.x - a.x, b.y - a.y);
+    if (cw * ((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)) / L < -tol) return false;
+  }
+  return true;
+}
+
+/* quad dont le côté i est remplacé par la droite ln */
+function quadReplaceSide(q, i, ln) {
+  const sideLine = (j) => { const a = q[j], b = q[(j + 1) & 3], L = Math.hypot(b.x - a.x, b.y - a.y); return { px: a.x, py: a.y, ux: (b.x - a.x) / L, uy: (b.y - a.y) / L }; };
+  const p1 = lineIntersect(sideLine((i + 3) & 3), ln), p2 = lineIntersect(ln, sideLine((i + 1) & 3));
+  if (!p1 || !p2) return null;
+  const out = q.slice(); out[i] = p1; out[(i + 1) & 3] = p2;
+  return out;
+}
+
+/* ---------- v3 : rognage sur l'enveloppe intérieure ----------
+   Une feuille pliée / gondolée n'a pas des bords droits : la droite ajustée passe au milieu
+   et laisse une bande de fond là où le bord rentre (pli en V, coin relevé). On mesure, le
+   long de chaque côté, où se trouve réellement le bord (pic de gradient du bon sens, cherché
+   de ±D px) et on rentre chaque extrémité du côté jusqu'à ce que ~85 % du bord soit dehors.
+   Le décalage est borné (maxIn) : on préfère une fine marge de papier à du fond, sans
+   jamais couper le texte (les marges imprimées font ≥ 4-5 % de la feuille). */
+function quadTrim(q, G, sc, k) {
+  const w = G.w, h = G.h;
+  const cw = quadSignedArea(q) > 0 ? 1 : -1;
+  const lines = [];
+  const len = [0, 1, 2, 3].map(i => Math.hypot(q[(i + 1) & 3].x - q[i].x, q[(i + 1) & 3].y - q[i].y));
+  for (let i = 0; i < 4; i++) {
+    const a = q[i], b = q[(i + 1) & 3], L = len[i];
+    const ux = (b.x - a.x) / L, uy = (b.y - a.y) / L, nx = -uy * cw, ny = ux * cw;
+    // marge maxi : 2 % de la dimension perpendiculaire (côtés voisins), et 7 px de travail
+    const perp = 0.5 * (len[(i + 1) & 3] + len[(i + 3) & 3]);
+    const maxIn = Math.min(DET_TRIM_MAX * perp, 7);
+    const D = Math.ceil(maxIn) + 3;
+    const val = (xi, yi) => {
+      const o = yi * w + xi;
+      let v = (sc.gbit === 1 ? 1 : -1) * (G.gx[o] * nx + G.gy[o] * ny) / G.tG;
+      if (sc.useC) { const c = (sc.cbit === 4 ? 1 : -1) * (G.cx[o] * nx + G.cy[o] * ny) / G.tC; if (c > v) v = c; }
+      return v;
+    };
+    const half = [[], []];
+    const NS = 40;
+    for (let s = 0; s < NS; s++) {
+      const f = 0.04 + 0.92 * s / (NS - 1), t = f * L;
+      const px = a.x + ux * t, py = a.y + uy * t;
+      // premier pic net en venant de l'extérieur (le texte, plus loin dedans, ne compte pas)
+      const pr = [];
+      for (let kk = -4; kk <= D + 1; kk++) {
+        const xi = Math.round(px + kk * nx), yi = Math.round(py + kk * ny);
+        pr.push((xi < 1 || yi < 1 || xi > w - 2 || yi > h - 2) ? 0 : val(xi, yi));
+      }
+      let bk = null;
+      for (let j = 1; j < pr.length - 1; j++) if (pr[j] > 1.2 && pr[j] >= pr[j - 1] && pr[j] >= pr[j + 1]) { bk = j - 4; break; }
+      // pas de bord net ici (ombre douce, objet posé dessus) : point ignoré
+      if (bk === null) continue;
+      half[f < 0.5 ? 0 : 1].push({ f, d: bk });
+    }
+    let dA = 0, dB = 0;
+    const q85 = (arr) => { const v = arr.map(e => e.d).sort((x, y) => x - y); return v[Math.min(v.length - 1, Math.floor(DET_TRIM_Q * v.length))]; };
+    if (half[0].length >= 5) dA = Math.max(0, Math.min(maxIn, q85(half[0])));
+    if (half[1].length >= 5) dB = Math.max(0, Math.min(maxIn, q85(half[1])));
+    // décalage linéaire entre les deux bouts (mesures prises vers 1/4 et 3/4 du côté)
+    const sA = dA + (dA - dB) * 0.5, sB = dB + (dB - dA) * 0.5;
+    const cA = Math.max(0, Math.min(maxIn, sA)) + DET_TRIM_BIAS, cB = Math.max(0, Math.min(maxIn, sB)) + DET_TRIM_BIAS;
+    const A = { x: a.x + nx * cA, y: a.y + ny * cA }, B = { x: b.x + nx * cB, y: b.y + ny * cB };
+    const LL = Math.hypot(B.x - A.x, B.y - A.y);
+    lines.push({ px: A.x, py: A.y, ux: (B.x - A.x) / LL, uy: (B.y - A.y) / LL });
+  }
+  const out = [];
+  for (let i = 0; i < 4; i++) {
+    const p = lineIntersect(lines[(i + 3) & 3], lines[i]);
+    if (!p) return q;
     out.push(p);
   }
   return out;
@@ -1272,34 +1515,98 @@ function detectQuad(canvas) {
       w, h, gx: gx.data16S, gy: gy.data16S, cx: cxm.data16S, cy: cym.data16S,
       tG: Math.max(14, 2.5 * nzG.med), tC: Math.max(18, 3 * nzC.med + 8), bits: new Uint8Array(1024), pk: new Int8Array(4096),
     };
-    const evalQuad = (q) => {
+    const evalQuad = (q, raw) => {
       if (!quadPlausible(q, w, h)) return null;
       const s = quadScore(q, G);
       if (!s) return null;
+      const area = Math.abs(quadSignedArea(q)) / (w * h);
+      s.q = q; s.v = s.mean * Math.sqrt(area);
       let strong = 0;
       for (const v of s.sides) if (v >= 0.55) strong++;
-      if (s.mean < 0.5 || s.min < 0.25 || strong < 3) return null;
+      if (s.mean < 0.5 || s.min < 0.25 || strong < 3) { if (raw && strong >= 2) raw.push(s); return null; }
       const th = quadThrough(q, G, s);
-      const area = Math.abs(quadSignedArea(q)) / (w * h);
       s.through = th;
       s.area = area;
-      if (th.crossed) return null;
+      s.crossedSides = th.crossedSides;
+      if (th.crossed) { if (raw) raw.push(s); return null; }
       s.score = s.mean * (0.6 + 0.4 * s.min) * (1 - 0.3 * th.frac);
       // un côté qui continue au-delà d'un coin = document probablement tronqué : on n'accepte
       // qu'un seul cas, et seulement si tout le reste est très net ; sinon mieux vaut null
-      if (th.ends >= 2 || (th.ends === 1 && s.score < DET_STRICT)) return null;
-      s.rank = s.score * area;   // à preuve égale, le plus grand : évite de s'arrêter sur une ligne imprimée
+      if (th.ends >= 2 || (th.ends === 1 && s.score < DET_STRICT)) {
+        // v3 : quad très net sur ses 4 côtés -> on revérifie les prolongements à ±1 px seulement
+        // (fond texturé : bois, tissu, rayures qui « prolongent » un côté par hasard)
+        let ok = false;
+        if (s.min >= DET_RESCUE_MIN && s.score >= DET_RESCUE_SCORE) {
+          const t2 = quadThrough(q, G, s, true);
+          ok = !t2.crossed && t2.ends === 0;
+        }
+        if (!ok) return null;
+      }
+      // à preuve égale, le plus grand (évite de s'arrêter sur une ligne imprimée) ; v3 : la preuve
+      // pèse plus (puissance), sinon un côté prolongé jusqu'à une veine du bois gagne par sa surface
+      s.rank = Math.pow(s.score, DET_RANK_POW) * area;
       s.q = q;
       return s;
     };
     const scored = [];
-    for (const q of cands) { const s = evalQuad(q); if (s) scored.push(s); }
+    const raw = [];
+    for (const q of cands) { const s = evalQuad(q, raw); if (s) scored.push(s); }
+    // v3 : reprise des meilleurs quads approximatifs (même refusés) :
+    //  1) chaque côté recalé dans une bande large ; 2) côté faible ou « traversé » remplacé
+    //     par les meilleures droites trouvées plus loin (surtout vers l'extérieur)
+    raw.sort((a, b) => b.v - a.v);
+    const seeds = [];
+    for (const r of raw) {
+      if (seeds.length >= DET_WIDE_SEEDS) break;
+      if (seeds.some(o => o.q.every((p, i) => Math.hypot(p.x - r.q[i].x, p.y - r.q[i].y) < 5))) continue;
+      seeds.push(r);
+    }
+    const R = Math.max(8, Math.round(DET_WIDE_R * Math.min(w, h)));
+    for (const sd of seeds) {
+      let q = sd.q, rs = sd;
+      const qw = quadWide(q, G, R);
+      if (qw) {
+        const tmp = [];
+        const s = evalQuad(qw, tmp);
+        if (s) { scored.push(s); continue; }
+        if (tmp.length && tmp[0].v > 0.8 * sd.v) { q = qw; rs = tmp[0]; }
+      }
+      if (!rs.sides) continue;
+      const perp = (j) => 0.5 * (Math.hypot(q[(j + 2) & 3].x - q[(j + 1) & 3].x, q[(j + 2) & 3].y - q[(j + 1) & 3].y) + Math.hypot(q[j].x - q[(j + 3) & 3].x, q[j].y - q[(j + 3) & 3].y));
+      const bad = [];
+      for (let j = 0; j < 4; j++) if (rs.sides[j] < 0.55 || (rs.crossedSides && rs.crossedSides[j])) bad.push(j);
+      if (!bad.length || bad.length > 2) continue;
+      const alts = bad.map(j => sideAlternatives(q, j, G, rs, Math.round(Math.min(0.5 * perp(j), 0.5 * Math.max(w, h))), Math.round(0.12 * perp(j)), 3));
+      const combos = [];
+      if (bad.length === 1) for (const l of alts[0]) combos.push([[bad[0], l]]);
+      else for (const l0 of alts[0]) for (const l1 of alts[1]) combos.push([[bad[0], l0], [bad[1], l1]]);
+      // une seule variante par graine : la mieux appuyée (pas la plus grande : une veine de bois
+      // parallèle au bord ferait sinon gagner un cadre qui déborde)
+      let bestAlt = null;
+      for (const c of combos) {
+        let qq = q;
+        for (const [j, l] of c) { qq = qq && quadReplaceSide(qq, j, l); }
+        if (!qq) continue;
+        const s = evalQuad(qq);
+        if (s && (!bestAlt || s.score > bestAlt.score)) bestAlt = s;
+      }
+      if (bestAlt) scored.push(bestAlt);
+    }
     if (!scored.length) return null;
     scored.sort((a, b) => b.rank - a.rank);
     // recalage des meilleurs, puis choix final
     let best = null;
-    for (let i = 0; i < Math.min(6, scored.length); i++) {
-      let s = scored[i];
+    const refined = [];
+    // v3 : beaucoup plus de candidats -> on écarte les quasi-doublons avant le recalage,
+    // sinon ils occupent toutes les places et le bon quad n'est jamais recalé
+    const top = [];
+    for (const s of scored) {
+      if (top.length >= DET_REFINE_N) break;
+      if (top.some(o => o.q.every((p, i) => Math.hypot(p.x - s.q[i].x, p.y - s.q[i].y) < 5))) continue;
+      top.push(s);
+    }
+    for (let i = 0; i < top.length; i++) {
+      let s = top[i];
       for (let it = 0; it < 2; it++) {
         const r = quadRefine(s.q, G, s);
         if (!r) break;
@@ -1308,9 +1615,19 @@ function detectQuad(canvas) {
         s = s2;
       }
       if (!best || s.rank > best.rank) best = s;
+      refined.push(s);
+    }
+    // v3 : un quad un peu plus petit, presque entièrement dans le gagnant mais nettement mieux
+    // appuyé sur ses 4 côtés, est la vraie feuille (le gagnant débordait sur une ligne du fond)
+    for (const s of refined) {
+      if (s === best || s.score < Math.max(DET_SHRINK_SCORE, best.score + DET_SHRINK_GAIN) || s.area < 0.75 * best.area) continue;
+      let inside = 0;
+      for (const p of s.q) if (pointInQuad(p, best.q, 2)) inside++;
+      if (inside === 4 && (best === null || s.score > best.score)) best = s;
     }
     if (best.score < DET_ACCEPT) return null;
-    return orderCorners(best.q.map(p => ({ x: p.x / k, y: p.y / k })));
+    const fin = quadTrim(best.q, G, best, k);
+    return orderCorners(fin.map(p => ({ x: p.x / k, y: p.y / k })));
   } catch (err) {
     console.warn('Détection échouée', err);
     return null;
